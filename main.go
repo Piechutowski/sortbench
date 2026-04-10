@@ -21,6 +21,7 @@ import (
 
 const FOLDER_FIXTURE_NAME = "arrays"
 const FOLDER_RESULTS_NAME = "results"
+const FOLDER_STRINGIFIED_NAME = "stringified"
 const ARRAY_MIN_LENGTH = 32768
 const ARRAY_NUMBER = 15
 const SEED1 = 0
@@ -232,7 +233,8 @@ func HelpPrint() {
 	HelpSection("UTILITIES")
 	HelpCmd("stringify", "Convert a binary array file to human-readable text")
 	HelpFlagRequired("-i", "--input", "Binary file to convert")
-	HelpFlagRequired("-o", "--output", "Output text file path")
+	HelpFlag("-o", "--output", "Output text file path", "<inputed name>")
+	HelpFlag("-d", "--dest", "Destination for stringfied file", FOLDER_STRINGIFIED_NAME)
 
 	HelpSection("EXAMPLES")
 	HelpExample("fixture")
@@ -240,7 +242,7 @@ func HelpPrint() {
 	HelpExample("selection")
 	HelpExample("quick", "--src myarrays --dest myresults")
 	HelpExample("all")
-	HelpExample("stringify", "--input arrays/32768 --output check.txt")
+	HelpExample("stringify", "--input arrays/32768 --output stringified/32768")
 	HelpExample("only", "quick merge heap")
 	HelpExample("graph")
 	HelpExample("graph-single", "quick")
@@ -355,14 +357,17 @@ func PathsRead(folderName string) []string {
 	return paths
 }
 
-func Stringify(input, output string) {
+func Stringify(input, output, dest string) {
 	data, err := BinaryFileLoad(input)
 	if err != nil {
 		red.Println(err)
 		os.Exit(1)
 	}
 
-	f, err := os.Create(output)
+	os.Mkdir(dest, 0755)
+	outPath := filepath.Join(dest, output)
+	
+	f, err := os.Create(outPath)
 	if err != nil {
 		red.Println(err)
 		os.Exit(1)
@@ -794,14 +799,21 @@ func main() {
 
 	case "stringify":
 		input := FlagPrarse(args, "--input", "-i", "")
-		output := FlagPrarse(args, "--output", "-o", "")
-		if input == "" || output == "" {
+		if input == "" {
 			red.Println("stringify requires --input and --output flags")
 			fmt.Println()
 			HelpPrint()
 			os.Exit(1)
 		}
-		Stringify(input, output)
+		
+		output := input
+		outputStr := FlagPrarse(args, "--output", "-o", "")
+		if output != "" {
+			output = outputStr
+		}
+		
+		dest := FlagPrarse(args, "--dest", "-d", FOLDER_STRINGIFIED_NAME)
+		Stringify(input, output, dest)
 
 	default:
 		red.Printf("Unknown command: %s\n\n", args[0])
