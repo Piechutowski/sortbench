@@ -69,7 +69,6 @@ var testCases = []Test{
 	},
 }
 
-
 func runSortTest(t *testing.T, sortFunc func([]uint64)) {
 	t.Helper()
 	for _, tc := range testCases {
@@ -89,7 +88,8 @@ func runSortTest(t *testing.T, sortFunc func([]uint64)) {
 	}
 }
 
-func TestSortSelection(t *testing.T)       { runSortTest(t, SortSelection) }
+func TestSortSelection(t *testing.T) { runSortTest(t, SortSelection) }
+
 // func TestSortDoubleSelection(t *testing.T)  { runSortTest(t, SortDoubleSelection) }
 // func TestSortInsertion(t *testing.T)        { runSortTest(t, SortInsertion) }
 // func TestSortBinaryInsertion(t *testing.T)  { runSortTest(t, SortBinaryInsertion) }
@@ -97,7 +97,8 @@ func TestSortSelection(t *testing.T)       { runSortTest(t, SortSelection) }
 // func TestSortShaker(t *testing.T)           { runSortTest(t, SortShaker) }
 // func TestSortQuick(t *testing.T)            { runSortTest(t, SortQuick) }
 // func TestSortMerge(t *testing.T)            { runSortTest(t, SortMerge) }
-func TestSortHeap(t *testing.T)             { runSortTest(t, SortHeap) }
+func TestSortHeap(t *testing.T) { runSortTest(t, SortHeap) }
+
 // func TestSortComb(t *testing.T)             { runSortTest(t, SortComb) }
 // func TestSortShell(t *testing.T)            { runSortTest(t, SortShell) }
 // func TestSortRadixLSD(t *testing.T)         { runSortTest(t, SortRadixLSD) }

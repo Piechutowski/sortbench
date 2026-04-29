@@ -3,6 +3,7 @@ package main
 import (
 	"encoding/csv"
 	"fmt"
+	"math"
 	"math/rand/v2"
 	"os"
 	"path/filepath"
@@ -23,9 +24,9 @@ import (
 const FOLDER_FIXTURE_NAME = "arrays"
 const FOLDER_RESULTS_NAME = "results"
 const FOLDER_STRINGIFIED_NAME = "stringified"
-const ARRAY_MIN_LENGTH = 1
-const ARRAY_MAX_LENGTH = 150_000
-const ARRAY_NUMBER = 200
+const ARRAY_MIN_LENGTH = 1000
+const ARRAY_MAX_LENGTH = 200_0000
+const ARRAY_NUMBER = 16
 const SEED1 = 0
 const SEED2 = 0
 
@@ -297,10 +298,10 @@ type Progress struct {
 
 func ProgressStart(total int64, unit string) *Progress {
 	p := &Progress{
-		Total:   total,
-		Unit:    unit,
-		T0:      time.Now(),
-		Done:    make(chan struct{}),
+		Total: total,
+		Unit:  unit,
+		T0:    time.Now(),
+		Done:  make(chan struct{}),
 	}
 
 	go func() {
@@ -337,7 +338,7 @@ func BinaryFileLoad(path string) ([]uint64, error) {
 	if err != nil {
 		return nil, err
 	}
-	
+
 	// NOTE: returned slice aliases buf's memory. Caller must copy before mutating.
 	return unsafe.Slice((*uint64)(unsafe.Pointer(&buf[0])), len(buf)/8), nil
 }
@@ -410,7 +411,8 @@ func FixtureCreate(folder string, seed1, seed2 uint64, minLen, maxLen uint64, co
 		if count == 1 {
 			n = minLen
 		} else {
-			n = minLen + (maxLen-minLen)*uint64(i)/uint64(count-1)
+			ratio := float64(maxLen) / float64(minLen)
+			n = uint64(float64(minLen) * math.Pow(ratio, float64(i)/float64(count-1)))
 		}
 
 		gray.Printf("%*d/%d  ", width, i+1, count)
@@ -446,7 +448,7 @@ func PathsRead(folderName string) []string {
 		red.Println(err.Error())
 		os.Exit(1)
 	}
-	
+
 	paths := make([]string, 0, len(files))
 	for _, f := range files {
 		if !f.IsDir() && filepath.Ext(f.Name()) == "" {
@@ -511,19 +513,19 @@ type SortEntry struct {
 	Fn   SortFunc
 }
 
-func SortSelection(arr []uint64)       {
+func SortSelection(arr []uint64) {
 	for StartIndex, StartValue := range arr {
 		MinIndex := StartIndex
 		MinValue := StartValue
-		
+
 		for ScanIndex := range len(arr) - StartIndex {
 			ScanIndex += StartIndex
-		
+
 			if MinValue > arr[ScanIndex] {
 				MinIndex, MinValue = ScanIndex, arr[ScanIndex]
 			}
 		}
-		
+
 		arr[StartIndex], arr[MinIndex] = MinValue, StartValue
 	}
 }
@@ -538,12 +540,12 @@ func SortMerge(arr []uint64)           {}
 
 type Heap struct {
 	array []uint64
-	size int
+	size  int
 }
 
-func Parent(i int) int {return (i - 1) / 2}
-func Left(i int) int { return 2*i + 1}
-func Right(i int) int {return 2*i + 2}
+func Parent(i int) int { return (i - 1) / 2 }
+func Left(i int) int   { return 2*i + 1 }
+func Right(i int) int  { return 2*i + 2 }
 
 func (h *Heap) Heapify(i int) {
 	for {
@@ -575,24 +577,24 @@ func (h *Heap) BuildHeap() {
 func SortHeap(array []uint64) {
 	h := Heap{array: array, size: len(array)}
 	h.BuildHeap()
-	
+
 	for i := h.size - 1; i > 0; i-- {
 		h.array[0], h.array[i] = h.array[i], h.array[0]
 		h.size--
 		h.Heapify(0)
-	}	
+	}
 }
 
-func SortComb(arr []uint64)            {}
-func SortShell(arr []uint64)           {}
-func SortRadixLSD(arr []uint64)        {}
-func SortRadixMSD(arr []uint64)        {}
-func SortBucket(arr []uint64)          {}
-func SortCounting(arr []uint64)        {}
-func SortSpaghetti(arr []uint64)       {}
-func SortGravity(arr []uint64)         {}
-func SortPancake(arr []uint64)         {}
-func SortBogo(arr []uint64)            {}
+func SortComb(arr []uint64)      {}
+func SortShell(arr []uint64)     {}
+func SortRadixLSD(arr []uint64)  {}
+func SortRadixMSD(arr []uint64)  {}
+func SortBucket(arr []uint64)    {}
+func SortCounting(arr []uint64)  {}
+func SortSpaghetti(arr []uint64) {}
+func SortGravity(arr []uint64)   {}
+func SortPancake(arr []uint64)   {}
+func SortBogo(arr []uint64)      {}
 
 var AllSorts = []SortEntry{
 	{"selection", SortSelection},
@@ -627,8 +629,8 @@ func FindSort(name string) *SortEntry {
 
 type BenchResult struct {
 	Algorithm string
-	Size       uint64
-	Nanos      int64
+	Size      uint64
+	Nanos     int64
 }
 
 func RunSort(entry *SortEntry, srcFolder string) []BenchResult {
@@ -825,10 +827,22 @@ func NewLine(title, subtitle string) *charts.Line {
 		charts.WithTitleOpts(opts.Title{
 			Title:    title,
 			Subtitle: subtitle,
+			Left:     "10px",
+			Top:      "20px",
+			TitleStyle: &opts.TextStyle{
+				FontSize: 20,
+			},
+			SubtitleStyle: &opts.TextStyle{
+				FontSize: 15,
+			},
 		}),
-		charts.WithXAxisOpts(opts.XAxis{Name: "Elements"}),
+		charts.WithGridOpts(opts.Grid{
+			Top:    "120px",
+			Left:   "80px",
+			Right:  "60px",
+			Bottom: "100px",
+		}),
 		charts.WithYAxisOpts(opts.YAxis{
-			Name:      "Time (ms)",
 			SplitLine: &opts.SplitLine{Show: opts.Bool(true)},
 		}),
 		charts.WithTooltipOpts(opts.Tooltip{Show: opts.Bool(true), Trigger: "axis"}),
