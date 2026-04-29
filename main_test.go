@@ -68,3 +68,43 @@ var testCases = []Test{
 		Sorted:   []uint64{0, 1, 42, 18446744073709550616, 18446744073709551515, 18446744073709551565, 18446744073709551614, 18446744073709551615},
 	},
 }
+
+
+func runSortTest(t *testing.T, sortFunc func([]uint64)) {
+	t.Helper()
+	for _, tc := range testCases {
+		t.Run(tc.Name, func(t *testing.T) {
+			input := make([]uint64, len(tc.Unsorted))
+			copy(input, tc.Unsorted)
+			sortFunc(input)
+			if len(input) != len(tc.Sorted) {
+				t.Fatalf("length mismatch: got %d, want %d", len(input), len(tc.Sorted))
+			}
+			for i := range input {
+				if input[i] != tc.Sorted[i] {
+					t.Fatalf("index %d: got %d, want %d", i, input[i], tc.Sorted[i])
+				}
+			}
+		})
+	}
+}
+
+func TestSortSelection(t *testing.T)       { runSortTest(t, SortSelection) }
+// func TestSortDoubleSelection(t *testing.T)  { runSortTest(t, SortDoubleSelection) }
+// func TestSortInsertion(t *testing.T)        { runSortTest(t, SortInsertion) }
+// func TestSortBinaryInsertion(t *testing.T)  { runSortTest(t, SortBinaryInsertion) }
+// func TestSortBubble(t *testing.T)           { runSortTest(t, SortBubble) }
+// func TestSortShaker(t *testing.T)           { runSortTest(t, SortShaker) }
+// func TestSortQuick(t *testing.T)            { runSortTest(t, SortQuick) }
+// func TestSortMerge(t *testing.T)            { runSortTest(t, SortMerge) }
+func TestSortHeap(t *testing.T)             { runSortTest(t, SortHeap) }
+// func TestSortComb(t *testing.T)             { runSortTest(t, SortComb) }
+// func TestSortShell(t *testing.T)            { runSortTest(t, SortShell) }
+// func TestSortRadixLSD(t *testing.T)         { runSortTest(t, SortRadixLSD) }
+// func TestSortRadixMSD(t *testing.T)         { runSortTest(t, SortRadixMSD) }
+// func TestSortBucket(t *testing.T)           { runSortTest(t, SortBucket) }
+// func TestSortCounting(t *testing.T)         { runSortTest(t, SortCounting) }
+// func TestSortPancake(t *testing.T)          { runSortTest(t, SortPancake) }
+// func TestSortGravity(t *testing.T)          { runSortTest(t, SortGravity) }
+// func TestSortSpaghetti(t *testing.T)        { runSortTest(t, SortSpaghetti) }
+// func TestSortBogo(t *testing.T)             { runSortTest(t, SortBogo) }

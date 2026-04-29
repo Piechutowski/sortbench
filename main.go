@@ -9,6 +9,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"time"
 	"unsafe"
 
@@ -22,8 +23,9 @@ import (
 const FOLDER_FIXTURE_NAME = "arrays"
 const FOLDER_RESULTS_NAME = "results"
 const FOLDER_STRINGIFIED_NAME = "stringified"
-const ARRAY_MIN_LENGTH = 32768
-const ARRAY_NUMBER = 15
+const ARRAY_MIN_LENGTH = 1
+const ARRAY_MAX_LENGTH = 150_000
+const ARRAY_NUMBER = 200
 const SEED1 = 0
 const SEED2 = 0
 
@@ -34,11 +36,11 @@ var (
 	red     = color.New(color.FgRed)
 	magenta = color.New(color.FgMagenta)
 	white   = color.New(color.FgWhite)
-	gray = color.New(color.FgWhite, color.Faint)
+	gray    = color.New(color.FgWhite, color.Faint)
 )
 
 const (
-	INDENT     = "  "
+	INDENT      = "  "
 	CMD_COL     = 22 // column where descriptions start (after indent + command name)
 	FLAG_INDENT = "    "
 )
@@ -103,10 +105,10 @@ func HelpCmd(name, desc string) {
 		fmt.Println()
 		fmt.Printf("%s%s\n", strings.Repeat(" ", CMD_COL), WrapText(desc, CMD_COL, w))
 		return
-	} 
-	
+	}
+
 	fmt.Printf("%*s%s\n", pad, "", WrapText(desc, CMD_COL, w))
-	
+
 }
 
 func HelpNote(text string) {
@@ -134,7 +136,7 @@ func HelpFlag(short, long, desc, fallback string) {
 	if pad < 1 {
 		pad = 1
 	}
-	
+
 	fmt.Printf("%*s%s\n", pad, "", WrapText(full, CMD_COL, w))
 }
 
@@ -147,7 +149,7 @@ func HelpFlagRequired(short, long, desc string) {
 	if pad < 1 {
 		pad = 1
 	}
-	
+
 	fmt.Printf("%*s%s\n", pad, "", full)
 }
 
@@ -157,14 +159,14 @@ func HelpExample(cmd string, args ...string) {
 		yellow.Println(cmd)
 		return
 	}
-	
+
 	yellow.Print(cmd + " ")
 	last := args[len(args)-1]
 	if len(last) > 0 && last[0] == '-' {
 		gray.Println(last)
 		return
 	}
-		
+
 	green.Println(last)
 }
 
@@ -179,6 +181,7 @@ func HelpPrint() {
 	HelpFlag("-s1", "--seed1", "First PCG seed", fmt.Sprint(SEED1))
 	HelpFlag("-s2", "--seed2", "Second PCG seed", fmt.Sprint(SEED2))
 	HelpFlag("-m", "--min", "Smallest array length", fmt.Sprint(ARRAY_MIN_LENGTH))
+	HelpFlag("-M", "--max", "Largest array length", fmt.Sprint(ARRAY_MAX_LENGTH))
 	HelpFlag("-n", "--count", "Number of arrays to generate", fmt.Sprint(ARRAY_NUMBER))
 
 	HelpSection("SORTING")
@@ -249,7 +252,7 @@ func HelpPrint() {
 	HelpExample("graph-only", "quick merge heap")
 }
 
-func FlagPrarse(args []string, long string, short string, fallback string) string {
+func FlagPrars(args []string, long string, short string, fallback string) string {
 	for i, a := range args {
 		if (a == long || a == short) && i+1 < len(args) {
 			return args[i+1]
@@ -259,7 +262,7 @@ func FlagPrarse(args []string, long string, short string, fallback string) strin
 }
 
 func FlagUint64Parse(args []string, long string, short string, fallback uint64) uint64 {
-	s := FlagPrarse(args, long, short, "")
+	s := FlagPrars(args, long, short, "")
 	if s == "" {
 		return fallback
 	}
@@ -272,7 +275,7 @@ func FlagUint64Parse(args []string, long string, short string, fallback uint64) 
 }
 
 func FlagIntParse(args []string, long string, short string, fallback int) int {
-	s := FlagPrarse(args, long, short, "")
+	s := FlagPrars(args, long, short, "")
 	if s == "" {
 		return fallback
 	}
@@ -284,9 +287,49 @@ func FlagIntParse(args []string, long string, short string, fallback int) int {
 	return v
 }
 
-func BinaryFileSave(path string, numbers []uint64) error {
-	buf := unsafe.Slice((*byte)(unsafe.Pointer(&numbers[0])), len(numbers)*8)
-	return os.WriteFile(path, buf, 0644)
+type Progress struct {
+	Current atomic.Int64
+	Total   int64
+	Unit    string
+	T0      time.Time
+	Done    chan struct{}
+}
+
+func ProgressStart(total int64, unit string) *Progress {
+	p := &Progress{
+		Total:   total,
+		Unit:    unit,
+		T0:      time.Now(),
+		Done:    make(chan struct{}),
+	}
+
+	go func() {
+		ticker := time.NewTicker(100 * time.Millisecond)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-p.Done:
+				return
+			case <-ticker.C:
+				cur := p.Current.Load()
+				pct := float64(cur) / float64(p.Total) * 100
+				fmt.Printf("\r\033[K  %6.1f%%   %d / %d %s   %v",
+					pct, cur, p.Total, p.Unit,
+					time.Since(p.T0).Round(100*time.Millisecond))
+			}
+		}
+	}()
+
+	return p
+}
+
+func (p *Progress) Set(v int64) {
+	p.Current.Store(v)
+}
+
+func (p *Progress) Stop() {
+	close(p.Done)
+	fmt.Printf("\r\033[K")
 }
 
 func BinaryFileLoad(path string) ([]uint64, error) {
@@ -294,44 +337,104 @@ func BinaryFileLoad(path string) ([]uint64, error) {
 	if err != nil {
 		return nil, err
 	}
+	
+	// NOTE: returned slice aliases buf's memory. Caller must copy before mutating.
 	return unsafe.Slice((*uint64)(unsafe.Pointer(&buf[0])), len(buf)/8), nil
 }
 
-func ArrayGenerate(rng *rand.Rand, length uint64) []uint64 {
-	array := make([]uint64, length)
-	for i := range array {
-		array[i] = rng.Uint64()
+func FixtureGenerate(path string, rng *rand.Rand, length uint64) (genTime, writeTime time.Duration, err error) {
+	tmp := path + ".tmp"
+
+	f, err := os.Create(tmp)
+	if err != nil {
+		return 0, 0, err
 	}
-	return array
+
+	// 8 MB chunk: large enough for disk throughput, small enough to never
+	// pressure the page cache. The kernel flushes the previous chunk to
+	// disk while we generate the next one — CPU and I/O overlap for free.
+	const chunkElems = 1 << 20 // 1M uint64s = 8 MB
+	chunk := make([]uint64, chunkElems)
+
+	remaining := length
+	for remaining > 0 {
+		n := remaining
+		if n > chunkElems {
+			n = chunkElems
+		}
+
+		t0 := time.Now()
+		for i := uint64(0); i < n; i++ {
+			chunk[i] = rng.Uint64()
+		}
+		genTime += time.Since(t0)
+
+		buf := unsafe.Slice((*byte)(unsafe.Pointer(&chunk[0])), n*8)
+		t1 := time.Now()
+		_, werr := f.Write(buf)
+		writeTime += time.Since(t1)
+		if werr != nil {
+			f.Close()
+			os.Remove(tmp)
+			return genTime, writeTime, werr
+		}
+
+		remaining -= n
+	}
+
+	f.Close()
+	os.Remove(path)
+	return genTime, writeTime, os.Rename(tmp, path)
 }
 
-func FixtureCreate(folder string, seed1, seed2 uint64, minLen uint64, count int) {
+func FixtureCreate(folder string, seed1, seed2 uint64, minLen, maxLen uint64, count int) {
 	rng := rand.New(rand.NewPCG(seed1, seed2))
 	err := os.MkdirAll(folder, 0755)
 	if err != nil {
 		red.Println(err.Error())
 		os.Exit(1)
 	}
+
 	fmt.Print("Creating ")
 	yellow.Printf("%d", count)
 	fmt.Print(" arrays in ")
 	yellow.Printf("%s\n", folder)
 	fmt.Print("Seeds: ")
 	yellow.Printf("%d, %d", seed1, seed2)
-	fmt.Print(" | Min length: ")
-	yellow.Printf("%d\n\n", minLen)
+	fmt.Print(" | Range: ")
+	yellow.Printf("%d – %d\n\n", minLen, maxLen)
 
 	width := len(strconv.Itoa(count))
 	for i := range count {
-		n := minLen << i
-		t0 := time.Now()
-		array := ArrayGenerate(rng, n)
-		BinaryFileSave(folder+"/"+strconv.FormatUint(n, 10), array)
+		var n uint64
+		if count == 1 {
+			n = minLen
+		} else {
+			n = minLen + (maxLen-minLen)*uint64(i)/uint64(count-1)
+		}
+
 		gray.Printf("%*d/%d  ", width, i+1, count)
 		fmt.Printf("%12d ", n)
-		gray.Printf("len")
-		fmt.Printf("%5d MB  ", n*8/1024/1024)
-		yellow.Printf("%v\n", time.Since(t0).Round(time.Millisecond))
+		gray.Print("len")
+		fmt.Printf("%8d MB  ", n*8/1024/1024)
+
+		path := folder + "/" + strconv.FormatUint(n, 10)
+		genTime, writeTime, err := FixtureGenerate(path, rng, n)
+		if err != nil {
+			red.Printf("error: %v\n", err)
+			os.Exit(1)
+		}
+
+		total := genTime + writeTime
+		fmt.Printf("\r\033[K")
+		gray.Printf("%*d/%d  ", width, i+1, count)
+		fmt.Printf("%12d ", n)
+		gray.Print("len")
+		fmt.Printf("%8d MB  ", n*8/1024/1024)
+		yellow.Printf("%-8s", total.Round(time.Millisecond))
+		gray.Printf("(gen %-5v + write %-5v)\n",
+			genTime.Round(time.Millisecond),
+			writeTime.Round(time.Millisecond))
 	}
 	fmt.Println()
 	green.Println("Done.")
@@ -343,9 +446,10 @@ func PathsRead(folderName string) []string {
 		red.Println(err.Error())
 		os.Exit(1)
 	}
+	
 	paths := make([]string, 0, len(files))
 	for _, f := range files {
-		if !f.IsDir() {
+		if !f.IsDir() && filepath.Ext(f.Name()) == "" {
 			paths = append(paths, folderName+"/"+f.Name())
 		}
 	}
@@ -366,7 +470,6 @@ func Stringify(input, output, dest string) {
 
 	os.Mkdir(dest, 0755)
 	outPath := filepath.Join(dest, output)
-	
 	f, err := os.Create(outPath)
 	if err != nil {
 		red.Println(err)
@@ -374,16 +477,30 @@ func Stringify(input, output, dest string) {
 	}
 	defer f.Close()
 
-	cyan.Printf("Stringifying %s -> %s (%d entries)\n", input, output, len(data))
+	total := len(data)
+	cyan.Printf("Stringifying %s -> %s (%d entries)\n", input, outPath, total)
+
+	prog := ProgressStart(int64(total), "entries")
 	t0 := time.Now()
-	buf := make([]byte, 0, len(data)*12)
+
+	const flushSize = 4 * 1024 * 1024 // 20 MB
+	buf := make([]byte, 0, flushSize)
 	for i, n := range data {
 		buf = strconv.AppendUint(buf, n, 10)
-		if i < len(data)-1 {
+		if i < total-1 {
 			buf = append(buf, '\n')
 		}
+		if len(buf) >= flushSize {
+			f.Write(buf)
+			buf = buf[:0]
+			prog.Set(int64(i + 1))
+		}
 	}
-	f.Write(buf)
+	if len(buf) > 0 {
+		f.Write(buf)
+	}
+
+	prog.Stop()
 	green.Printf("Done in %v\n", time.Since(t0).Round(time.Millisecond))
 }
 
@@ -394,46 +511,109 @@ type SortEntry struct {
 	Fn   SortFunc
 }
 
-func SortSelection([]uint64)       {}
-func SortDoubleSelection([]uint64) {}
-func SortInsertion([]uint64)       {}
-func SortBinaryInsertion([]uint64) {}
-func SortBubble([]uint64)          {}
-func SortShaker([]uint64)          {}
-func SortQuick([]uint64)           {}
-func SortMerge([]uint64)           {}
-func SortHeap([]uint64)            {}
-func SortComb([]uint64)            {}
-func SortShell([]uint64)           {}
-func SortRadixLSD([]uint64)        {}
-func SortRadixMSD([]uint64)        {}
-func SortBucket([]uint64)          {}
-func SortCounting([]uint64)        {}
-func SortSpaghetti([]uint64)       {}
-func SortGravity([]uint64)         {}
-func SortPancake([]uint64)         {}
-func SortBogo([]uint64)            {}
+func SortSelection(arr []uint64)       {
+	for StartIndex, StartValue := range arr {
+		MinIndex := StartIndex
+		MinValue := StartValue
+		
+		for ScanIndex := range len(arr) - StartIndex {
+			ScanIndex += StartIndex
+		
+			if MinValue > arr[ScanIndex] {
+				MinIndex, MinValue = ScanIndex, arr[ScanIndex]
+			}
+		}
+		
+		arr[StartIndex], arr[MinIndex] = MinValue, StartValue
+	}
+}
+
+func SortDoubleSelection(arr []uint64) {}
+func SortInsertion(arr []uint64)       {}
+func SortBinaryInsertion(arr []uint64) {}
+func SortBubble(arr []uint64)          {}
+func SortShaker(arr []uint64)          {}
+func SortQuick(arr []uint64)           {}
+func SortMerge(arr []uint64)           {}
+
+type Heap struct {
+	array []uint64
+	size int
+}
+
+func Parent(i int) int {return (i - 1) / 2}
+func Left(i int) int { return 2*i + 1}
+func Right(i int) int {return 2*i + 2}
+
+func (h *Heap) Heapify(i int) {
+	for {
+		l := Left(i)
+		r := Right(i)
+		largest := i
+
+		if l < h.size && h.array[l] > h.array[largest] {
+			largest = l
+		}
+		if r < h.size && h.array[r] > h.array[largest] {
+			largest = r
+		}
+		if largest == i {
+			return
+		}
+
+		h.array[i], h.array[largest] = h.array[largest], h.array[i]
+		i = largest
+	}
+}
+
+func (h *Heap) BuildHeap() {
+	for i := h.size/2 - 1; i >= 0; i-- {
+		h.Heapify(i)
+	}
+}
+
+func SortHeap(array []uint64) {
+	h := Heap{array: array, size: len(array)}
+	h.BuildHeap()
+	
+	for i := h.size - 1; i > 0; i-- {
+		h.array[0], h.array[i] = h.array[i], h.array[0]
+		h.size--
+		h.Heapify(0)
+	}	
+}
+
+func SortComb(arr []uint64)            {}
+func SortShell(arr []uint64)           {}
+func SortRadixLSD(arr []uint64)        {}
+func SortRadixMSD(arr []uint64)        {}
+func SortBucket(arr []uint64)          {}
+func SortCounting(arr []uint64)        {}
+func SortSpaghetti(arr []uint64)       {}
+func SortGravity(arr []uint64)         {}
+func SortPancake(arr []uint64)         {}
+func SortBogo(arr []uint64)            {}
 
 var AllSorts = []SortEntry{
 	{"selection", SortSelection},
-	{"double-selection", SortDoubleSelection},
-	{"insertion", SortInsertion},
-	{"binary-insertion", SortBinaryInsertion},
-	{"bubble", SortBubble},
-	{"shaker", SortShaker},
-	{"quick", SortQuick},
-	{"merge", SortMerge},
+	// {"double-selection", SortDoubleSelection},
+	// {"insertion", SortInsertion},
+	// {"binary-insertion", SortBinaryInsertion},
+	// {"bubble", SortBubble},
+	// {"shaker", SortShaker},
+	// {"quick", SortQuick},
+	// {"merge", SortMerge},
 	{"heap", SortHeap},
-	{"comb", SortComb},
-	{"shell", SortShell},
-	{"pancake", SortPancake},
-	{"radix-lsd", SortRadixLSD},
-	{"radix-msd", SortRadixMSD},
-	{"bucket", SortBucket},
-	{"counting", SortCounting},
-	{"spaghetti", SortSpaghetti},
-	{"gravity", SortGravity},
-	{"bogo", SortBogo},
+	// {"comb", SortComb},
+	// {"shell", SortShell},
+	// {"pancake", SortPancake},
+	// {"radix-lsd", SortRadixLSD},
+	// {"radix-msd", SortRadixMSD},
+	// {"bucket", SortBucket},
+	// {"counting", SortCounting},
+	// {"spaghetti", SortSpaghetti},
+	// {"gravity", SortGravity},
+	// {"bogo", SortBogo},
 }
 
 func FindSort(name string) *SortEntry {
@@ -446,7 +626,7 @@ func FindSort(name string) *SortEntry {
 }
 
 type BenchResult struct {
-	Algorightm string
+	Algorithm string
 	Size       uint64
 	Nanos      int64
 }
@@ -454,32 +634,45 @@ type BenchResult struct {
 func RunSort(entry *SortEntry, srcFolder string) []BenchResult {
 	paths := PathsRead(srcFolder)
 	results := make([]BenchResult, 0, len(paths))
+	width := len(strconv.Itoa(len(paths)))
 
-	cyan.Printf("\n--- %s ---n", entry.Name)
-	for _, p := range paths {
+	cyan.Printf("\n--- %s ---\n", entry.Name)
+	for pi, p := range paths {
+		size := filepath.Base(p)
+
+		gray.Printf(" [%*d/%d] ", width, pi+1, len(paths))
+		fmt.Printf("n=%-12s ", size)
+		yellow.Print("loading... ")
+
 		original, err := BinaryFileLoad(p)
 		if err != nil {
-			color.Red("Failed to load %s: %v", p, err)
+			red.Printf("Failed to load %s: %v\n", p, err)
 			continue
 		}
 
 		data := make([]uint64, len(original))
 		copy(data, original)
-		size := uint64(len(data))
-		fmt.Printf(" n=%-12d ", size)
+
+		fmt.Printf("\r\033[K")
+		gray.Printf(" [%*d/%d] ", width, pi+1, len(paths))
+		fmt.Printf("n=%-12s ", size)
+		yellow.Print("sorting... ")
 
 		t0 := time.Now()
 		entry.Fn(data)
 		elapsed := time.Since(t0)
+
+		fmt.Printf("\r\033[K")
+		gray.Printf(" [%*d/%d] ", width, pi+1, len(paths))
+		fmt.Printf("n=%-12s ", size)
 		yellow.Printf("%v\n", elapsed.Round(time.Microsecond))
 
 		results = append(results, BenchResult{
-			Algorightm: entry.Name,
-			Size:       size,
-			Nanos:      elapsed.Nanoseconds(),
+			Algorithm: entry.Name,
+			Size:      uint64(len(data)),
+			Nanos:     elapsed.Nanoseconds(),
 		})
 	}
-
 	green.Printf(" Done.\n")
 	return results
 }
@@ -491,7 +684,7 @@ func WriteCSV(destFolder string, results []BenchResult) error {
 
 	os.Mkdir(destFolder, 0755)
 
-	algoName := results[0].Algorightm
+	algoName := results[0].Algorithm
 	path := filepath.Join(destFolder, algoName+".csv")
 	f, err := os.Create(path)
 	if err != nil {
@@ -503,7 +696,7 @@ func WriteCSV(destFolder string, results []BenchResult) error {
 	w.Write([]string{"algorithm", "size", "nanos"})
 	for _, r := range results {
 		w.Write([]string{
-			r.Algorightm,
+			r.Algorithm,
 			strconv.FormatUint(r.Size, 10),
 			strconv.FormatInt(r.Nanos, 10),
 		})
@@ -516,7 +709,7 @@ func WriteCSV(destFolder string, results []BenchResult) error {
 
 func RunAndSave(name, srcFolder, destFolder string) {
 	entry := FindSort(name)
-	if entry != nil {
+	if entry == nil {
 		color.Red("Unknown algorithm: %s", name)
 		os.Exit(1)
 	}
@@ -720,9 +913,6 @@ func GraphOnly(folder string, names []string) {
 	WriteChart(line, filepath.Join(folder, "compare.html"))
 }
 
-func DisplayProgress() {}
-func ShowTime()        {}
-
 func main() {
 	args := os.Args[1:]
 
@@ -733,24 +923,25 @@ func main() {
 
 	switch args[0] {
 	case "fixture":
-		folder := FlagPrarse(args, "--folder", "-f", FOLDER_FIXTURE_NAME)
+		folder := FlagPrars(args, "--folder", "-f", FOLDER_FIXTURE_NAME)
 		seed1 := FlagUint64Parse(args, "--seed1", "-s1", SEED1)
 		seed2 := FlagUint64Parse(args, "--seed2", "-s2", SEED2)
 		minLen := FlagUint64Parse(args, "--min", "-m", ARRAY_MIN_LENGTH)
 		count := FlagIntParse(args, "--count", "-n", ARRAY_NUMBER)
-		FixtureCreate(folder, seed1, seed2, minLen, count)
+		maxLen := FlagUint64Parse(args, "--max", "-M", ARRAY_MAX_LENGTH)
+		FixtureCreate(folder, seed1, seed2, minLen, maxLen, count)
 
 	case "selection", "double-selection", "insertion", "binary-insertion",
 		"bubble", "shaker", "quick", "merge", "heap", "comb", "shell",
 		"pancake", "radix-lsd", "radix-msd", "bucket", "counting",
 		"spaghetti", "gravity", "bogo":
-		src := FlagPrarse(args, "--src", "-s", FOLDER_FIXTURE_NAME)
-		dest := FlagPrarse(args, "--dest", "-d", FOLDER_RESULTS_NAME)
+		src := FlagPrars(args, "--src", "-s", FOLDER_FIXTURE_NAME)
+		dest := FlagPrars(args, "--dest", "-d", FOLDER_RESULTS_NAME)
 		RunAndSave(args[0], src, dest)
 
 	case "only":
-		src := FlagPrarse(args, "--src", "-s", FOLDER_FIXTURE_NAME)
-		dest := FlagPrarse(args, "--dest", "-d", FOLDER_RESULTS_NAME)
+		src := FlagPrars(args, "--src", "-s", FOLDER_FIXTURE_NAME)
+		dest := FlagPrars(args, "--dest", "-d", FOLDER_RESULTS_NAME)
 		names := []string{}
 		for _, a := range args[1:] {
 			if len(a) > 0 && a[0] == '-' {
@@ -765,17 +956,17 @@ func main() {
 		RunMultiple(names, src, dest)
 
 	case "all":
-		src := FlagPrarse(args, "--src", "-s", FOLDER_FIXTURE_NAME)
-		dest := FlagPrarse(args, "--dest", "-d", FOLDER_RESULTS_NAME)
+		src := FlagPrars(args, "--src", "-s", FOLDER_FIXTURE_NAME)
+		dest := FlagPrars(args, "--dest", "-d", FOLDER_RESULTS_NAME)
 		red.Println("Running ALL algorithms. This will take a while.")
 		RunAll(src, dest)
 
 	case "graph":
-		dest := FlagPrarse(args, "--dest", "-d", FOLDER_RESULTS_NAME)
+		dest := FlagPrars(args, "--dest", "-d", FOLDER_RESULTS_NAME)
 		GraphAll(dest)
 
 	case "graph-only":
-		dest := FlagPrarse(args, "--dest", "-d", FOLDER_RESULTS_NAME)
+		dest := FlagPrars(args, "--dest", "-d", FOLDER_RESULTS_NAME)
 		names := []string{}
 		for _, a := range args[1:] {
 			if len(a) > 0 && a[0] == '-' {
@@ -790,7 +981,7 @@ func main() {
 		GraphOnly(dest, names)
 
 	case "graph-single":
-		dest := FlagPrarse(args, "--dest", "-d", FOLDER_RESULTS_NAME)
+		dest := FlagPrars(args, "--dest", "-d", FOLDER_RESULTS_NAME)
 		if len(args) < 2 {
 			red.Println("'graph-single' requires an algorithm name")
 			os.Exit(1)
@@ -798,21 +989,21 @@ func main() {
 		GraphSingle(dest, args[1])
 
 	case "stringify":
-		input := FlagPrarse(args, "--input", "-i", "")
+		input := FlagPrars(args, "--input", "-i", "")
 		if input == "" {
 			red.Println("stringify requires --input and --output flags")
 			fmt.Println()
 			HelpPrint()
 			os.Exit(1)
 		}
-		
-		output := input
-		outputStr := FlagPrarse(args, "--output", "-o", "")
-		if output != "" {
+
+		output := filepath.Base(input)
+		outputStr := FlagPrars(args, "--output", "-o", "")
+		if outputStr != "" {
 			output = outputStr
 		}
-		
-		dest := FlagPrarse(args, "--dest", "-d", FOLDER_STRINGIFIED_NAME)
+
+		dest := FlagPrars(args, "--dest", "-d", FOLDER_STRINGIFIED_NAME)
 		Stringify(input, output, dest)
 
 	default:
